@@ -173,6 +173,22 @@ public class FrontServlet extends HttpServlet {
             if (method == null) {
                 throw new RuntimeException("Méthode non trouvée : " + mapping.getMethodName());
             }
+            // Préparer la Map de session et injecter les champs annotés @Session
+            Map<String, Object> sessionMap = buildSessionMap(request);
+            boolean sessionInjected = false;
+            boolean methodHasSession = method.isAnnotationPresent(com.nandrianina.framework.annotation.Session.class);
+            if (methodHasSession) {
+                for (Field f : controllerClass.getDeclaredFields()) {
+                    if (f.isAnnotationPresent(com.nandrianina.framework.annotation.Session.class)
+                            && java.util.Map.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        try {
+                            f.set(controllerInstance, sessionMap);
+                            sessionInjected = true;
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
 
             Parameter[] parameters = method.getParameters();
             Object[] args = new Object[parameters.length];
@@ -197,6 +213,16 @@ public class FrontServlet extends HttpServlet {
             for (int i = 0; i < parameters.length; i++) {
                 Parameter param = parameters[i];
                 Object value = null;
+
+                // @Session sur un paramètre → injecter la Map de session
+                if (param.isAnnotationPresent(com.nandrianina.framework.annotation.Session.class)) {
+                    if (java.util.Map.class.isAssignableFrom(param.getType())) {
+                        value = sessionMap;
+                        sessionInjected = true;
+                    }
+                    args[i] = value;
+                    continue;
+                }
 
                 // 1. Map globale ou Map<String,Byte[]>
                 if (Map.class.isAssignableFrom(param.getType())) {
@@ -443,6 +469,9 @@ public class FrontServlet extends HttpServlet {
             request.setAttribute("calledMethodName", method.getName());
             request.setAttribute("calledMethod", method);
             Object result = method.invoke(controllerInstance, args);
+            if (sessionInjected) {
+                persistSessionMap(request, sessionMap);
+            }
             handleResult(result, request, response);
 
         } catch (Exception e) {
@@ -535,6 +564,33 @@ public class FrontServlet extends HttpServlet {
         Byte[] boxed = new Byte[src.length];
         for (int i = 0; i < src.length; i++) boxed[i] = src[i];
         return boxed;
+    }
+
+    // Construire une Map<String,Object> contenant les attributs de session
+    private Map<String, Object> buildSessionMap(HttpServletRequest request) {
+        Map<String, Object> map = new HashMap<>();
+        try {
+            HttpSession session = request.getSession(false);
+            if (session == null) return map;
+            java.util.Enumeration<String> names = session.getAttributeNames();
+            while (names.hasMoreElements()) {
+                String name = names.nextElement();
+                map.put(name, session.getAttribute(name));
+            }
+        } catch (Exception ignored) {}
+        return map;
+    }
+
+    // Persiste les valeurs de la Map dans la HttpSession (crée la session si nécessaire)
+    private void persistSessionMap(HttpServletRequest request, Map<String, Object> map) {
+        if (map == null) return;
+        try {
+            HttpSession session = request.getSession(true);
+            for (Map.Entry<String, Object> e : map.entrySet()) {
+                if (e.getValue() == null) session.removeAttribute(e.getKey());
+                else session.setAttribute(e.getKey(), e.getValue());
+            }
+        } catch (Exception ignored) {}
     }
 
     // Extrait les valeurs des parties variables de l'URL (ex: /Ex/sprint6/123 → ["123"])
