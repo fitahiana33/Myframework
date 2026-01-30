@@ -4,6 +4,8 @@ import com.nandrianina.framework.mapping.Mapping;
 import com.nandrianina.framework.modelView.ModelView;
 import com.nandrianina.framework.util.*;
 import com.nandrianina.framework.annotation.*;
+import com.nandrianina.framework.exception.AuthException;
+import com.nandrianina.framework.security.AuthManager;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import java.io.*;
@@ -173,6 +175,15 @@ public class FrontServlet extends HttpServlet {
             if (method == null) {
                 throw new RuntimeException("Méthode non trouvée : " + mapping.getMethodName());
             }
+            
+            // ===== VÉRIFICATION DE SÉCURITÉ @Auth =====
+            try {
+                AuthManager.checkAuthorization(method, request);
+            } catch (AuthException authEx) {
+                handleAuthError(authEx, request, response);
+                return;
+            }
+            
             // Préparer la Map de session et injecter les champs annotés @Session
             Map<String, Object> sessionMap = buildSessionMap(request);
             boolean sessionInjected = false;
@@ -784,5 +795,58 @@ public class FrontServlet extends HttpServlet {
             }
         }
         return false;
+    }
+    
+    /**
+     * Gère les erreurs d'authentification/autorisation.
+     * Retourne une réponse JSON ou HTML selon le contexte.
+     */
+    private void handleAuthError(AuthException authEx, HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        int statusCode = authEx.getStatusCode();
+        String message = authEx.getMessage();
+        String redirectUrl = authEx.getRedirectUrl();
+        
+        // Si une URL de redirection est spécifiée, rediriger
+        if (redirectUrl != null && !redirectUrl.isEmpty()) {
+            response.sendRedirect(request.getContextPath() + redirectUrl);
+            return;
+        }
+        
+        // Sinon, retourner une erreur JSON ou texte
+        response.setStatus(statusCode);
+        
+        // Vérifier si c'est une requête AJAX (Accept: application/json)
+        String accept = request.getHeader("Accept");
+        boolean isJsonRequest = accept != null && accept.contains("application/json");
+        
+        if (isJsonRequest) {
+            response.setContentType("application/json; charset=UTF-8");
+            PrintWriter out = response.getWriter();
+            out.println("{");
+            out.println("  \"status\": \"error\",");
+            out.println("  \"code\": " + statusCode + ",");
+            out.println("  \"message\": \"" + message.replace("\"", "\\\"") + "\"");
+            out.println("}");
+        } else {
+            response.setContentType("text/html; charset=UTF-8");
+            PrintWriter out = response.getWriter();
+            out.println("<!DOCTYPE html>");
+            out.println("<html><head><title>Erreur " + statusCode + "</title>");
+            out.println("<style>");
+            out.println("body { font-family: Arial, sans-serif; margin: 40px; background: #f5f5f5; }");
+            out.println(".error-box { background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); max-width: 600px; margin: 0 auto; }");
+            out.println(".error-code { color: #e74c3c; font-size: 48px; font-weight: bold; }");
+            out.println(".error-title { color: #333; font-size: 24px; margin: 10px 0; }");
+            out.println(".error-message { color: #666; line-height: 1.6; }");
+            out.println(".back-link { display: inline-block; margin-top: 20px; color: #3498db; text-decoration: none; }");
+            out.println("</style></head><body>");
+            out.println("<div class='error-box'>");
+            out.println("<div class='error-code'>" + statusCode + "</div>");
+            out.println("<div class='error-title'>" + (statusCode == 401 ? "Non Authentifié" : "Accès Refusé") + "</div>");
+            out.println("<div class='error-message'>" + message + "</div>");
+            out.println("<a class='back-link' href='javascript:history.back()'>← Retour</a>");
+            out.println("</div></body></html>");
+        }
     }
 }
